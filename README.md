@@ -19,7 +19,7 @@ It installs for the current user only and needs no administrator rights.
 
 ### Windows 10
 
-The same installer works for both; the widget adapts to the taskbar it finds. Windows 10 support is new and has so far only been tested on a simulated Windows 10 taskbar, so please open an issue if something looks off. The menus start in the solid style there, and have square corners.
+The same installer works for both; the widget adapts to the taskbar it finds. Windows 10 support is new and has so far only been tested on 1 Windows 10 taskbar, so please open an issue if something looks off. The menus start in the solid style there, and have square corners.
 
 ## What it does
 
