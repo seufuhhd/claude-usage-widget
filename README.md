@@ -2,7 +2,15 @@
 
 A small widget that shows your 5-hour and weekly Claude limits on the Windows taskbar while Claude Desktop or Claude Code is running.
 
+![The widget on the taskbar, next to the clock](taskbar.png)
+
 > Unofficial. This project is not made, endorsed or supported by Anthropic. "Claude" is a trademark of Anthropic.
+
+Hover over it for the details:
+
+![The usage panel open above the widget](hover.png)
+
+Click it for the menu, with your usage history and all the options:
 
 ![The usage panel and menus](screenshot.png)
 
