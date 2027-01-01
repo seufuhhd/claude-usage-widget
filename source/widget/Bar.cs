@@ -259,6 +259,7 @@ namespace UsageTaskbar
                     {
                         Rectangle box = BoxOf(button);
                         if (box.IsEmpty) continue;
+                        if (button.Cached.AutomationId == "SystemTrayIcon") continue; // Windows lists the icons by the clock here at times
                         if (button.Cached.AutomationId == "WidgetsButton") side = box;
                         else all = all.IsEmpty ? box : Rectangle.Union(all, box);
                     }

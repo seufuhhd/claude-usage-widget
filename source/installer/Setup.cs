@@ -19,7 +19,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Claude Usage Widget Setup")]
 [assembly: AssemblyProduct("Claude Usage Widget")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
 
 namespace UsageTaskbarSetup
 {
@@ -58,7 +58,7 @@ namespace UsageTaskbarSetup
 
     static class Product
     {
-        public const string Name = "Claude Usage Widget", Version = "1.1.0";
+        public const string Name = "Claude Usage Widget", Version = "1.1.1";
         const string FolderName = "usage-taskbar", EntryName = "ClaudeUsageTaskbar", UninstallerName = "Uninstall.exe";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppsKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + EntryName;
@@ -181,12 +181,36 @@ namespace UsageTaskbarSetup
             foreach (Process process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Widget)))
             {
                 bool isOurs = false;
-                try { isOurs = found == null && string.Equals(process.MainModule.FileName, Widget, StringComparison.OrdinalIgnoreCase); }
+                try
+                {
+                    string path = PathOf(process);
+                    if (path == null) isUnclear = true;
+                    else isOurs = found == null && string.Equals(path, Widget, StringComparison.OrdinalIgnoreCase);
+                }
                 catch (System.ComponentModel.Win32Exception) { isUnclear = true; }
                 catch (InvalidOperationException) { } // it ended by itself
                 if (isOurs) found = process; else process.Dispose();
             }
             return found;
+        }
+
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool isInherited, int id);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder path, ref int length);
+
+        // Where a process was started from, or null when that cannot be told. Process.MainModule can fail badly for one that is
+        // just starting or ending.
+        static string PathOf(Process process)
+        {
+            IntPtr handle = OpenProcess(0x1000, false, process.Id); // the least access that will do
+            if (handle == IntPtr.Zero) return null;
+            try
+            {
+                var path = new System.Text.StringBuilder(1024);
+                int length = path.Capacity;
+                return QueryFullProcessImageName(handle, 0, path, ref length) ? path.ToString() : null;
+            }
+            finally { CloseHandle(handle); }
         }
 
         static void StopWidget()

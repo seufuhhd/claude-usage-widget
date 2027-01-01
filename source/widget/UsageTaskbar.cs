@@ -29,7 +29,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Claude usage taskbar widget")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
 
 namespace UsageTaskbar
 {
@@ -149,7 +149,8 @@ namespace UsageTaskbar
                 {
                     try
                     {
-                        string path = process.MainModule.FileName;
+                        string path = Native.PathOf(process);
+                        if (path == null) continue;
                         bool isDesktop = path.IndexOf(@"\WindowsApps\Claude_", StringComparison.OrdinalIgnoreCase) >= 0
                             || path.IndexOf(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase) >= 0;
                         if (!isDesktop) continue;
@@ -197,7 +198,9 @@ namespace UsageTaskbar
                 if (Native.NtQueryInformationProcess(Process.GetCurrentProcess().Handle, 0, about, about.Length * IntPtr.Size, out length) != 0) return;
                 using (Process session = Process.GetProcessById(about[5].ToInt32()))
                 {
-                    string line = session.Id + "|" + session.StartTime.ToUniversalTime().Ticks + "|" + session.MainModule.FileName;
+                    string path = Native.PathOf(session);
+                    if (path == null) return;
+                    string line = session.Id + "|" + session.StartTime.ToUniversalTime().Ticks + "|" + path;
                     List<string> alive = Sessions();
                     if (alive.Contains(line)) return;
                     alive.Add(line);
@@ -1303,6 +1306,25 @@ namespace UsageTaskbar
         [StructLayout(LayoutKind.Sequential)] public struct MARGINS { public int Left, Right, Top, Bottom; }
         [StructLayout(LayoutKind.Sequential)] public struct ACCENT { public int State, Flags; public uint Color; public int Animation; }
         [StructLayout(LayoutKind.Sequential)] public struct COMPOSITION { public int Attribute; public IntPtr Data; public int Size; }
+
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool isInherited, int id);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int length);
+
+        // Where a process was started from, or null when that cannot be told. Process.MainModule can fail badly for one that is
+        // just starting or ending.
+        public static string PathOf(Process process)
+        {
+            IntPtr handle = OpenProcess(0x1000, false, process.Id); // the least access that will do
+            if (handle == IntPtr.Zero) return null;
+            try
+            {
+                var path = new System.Text.StringBuilder(1024);
+                int length = path.Capacity;
+                return QueryFullProcessImageName(handle, 0, path, ref length) ? path.ToString() : null;
+            }
+            finally { CloseHandle(handle); }
+        }
 
         public delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
 
