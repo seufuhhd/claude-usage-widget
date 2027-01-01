@@ -53,20 +53,27 @@ async function readFromSession($: EngineInterface): Promise<Reading> {
 }
 
 let isRefreshing = false
+let hasAnswered = false // this session had a response, and with it new numbers, since they were last passed on
 
 async function refresh($: EngineInterface): Promise<void> {
   if (isRefreshing) return
   isRefreshing = true
   try {
-    const reading =
-      (await readFromApp($).catch(() => undefined)) ?? (await readFromSession($))
-    if (!reading.fiveHour && !reading.weekly) return
+    // The widget asks Claude Code itself now and then. That is not a session to report.
+    if (await $.env.get('USAGE_TASKBAR_ASKING')) return
 
-    // The program stores the numbers and starts the widget if it is not up yet.
+    // Claude Desktop knows the limits at any time. A session in a terminal knows what its last response said: passed on
+    // once, as old numbers must not look new.
+    let reading = await readFromApp($).catch(() => undefined)
+    if (!reading && hasAnswered) reading = await readFromSession($)
+    hasAnswered = false
+
+    // The program stores the numbers, notes that this session is there, and starts the widget if it is not up yet.
     const updatedAt = new Date(await $.clock.now()).toISOString()
+    const hasLimits = reading?.fiveHour || reading?.weekly
     const ran = await $.process.run(
       [`${$.plugin.root}/widget/UsageTaskbar.exe`, '--push'],
-      { stdin: JSON.stringify({ updatedAt, ...reading }), timeoutMs: 15_000 },
+      { stdin: JSON.stringify(hasLimits ? { updatedAt, ...reading } : {}), timeoutMs: 15_000 },
     )
     if (ran.exitCode !== 0) $.ui.log(`the widget refused a reading (exit ${ran.exitCode})`)
   } catch (error) {
@@ -84,6 +91,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', ($, e, next) => {
+    if (e.rateLimits.length > 0) hasAnswered = true
     if (e.changed.includes('rateLimits')) $.clock.after(1, () => void refresh($))
     return next(e)
   })

@@ -1,5 +1,5 @@
 {
   "name": "usage-taskbar",
-  "version": "0.1.0",
-  "description": "Shows your 5-hour and weekly Claude usage on the Windows taskbar while Claude Desktop is running."
+  "version": "1.1.0",
+  "description": "Shows your 5-hour and weekly Claude usage on the Windows taskbar while Claude is running."
 }

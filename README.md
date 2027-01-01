@@ -1,6 +1,6 @@
 # Claude Usage Widget
 
-A small widget that shows your 5-hour and weekly Claude limits on the Windows taskbar while Claude Desktop is running.
+A small widget that shows your 5-hour and weekly Claude limits on the Windows taskbar while Claude Desktop or Claude Code is running.
 
 > Unofficial. This project is not made, endorsed or supported by Anthropic. "Claude" is a trademark of Anthropic.
 
@@ -10,12 +10,14 @@ A small widget that shows your 5-hour and weekly Claude limits on the Windows ta
 
 1. Download `ClaudeUsageWidgetSetup.exe` and run it.
    Windows may warn about an unknown publisher, because the file is not signed: choose **More info**, then **Run anyway**.
-2. Open Claude Desktop. The widget appears on the taskbar.
-3. Click the widget, choose **Keep updated during chats** and sign in with your Claude account. Without this, the numbers only refresh while a session is open in Claude's Code tab.
+2. Open Claude Desktop, or start a new Claude Code session in any terminal. The widget appears on the taskbar.
+3. If Claude Code is signed in in your terminal, you are done. Otherwise click the widget, choose **Keep updated during chats** and sign in with your Claude account. Without this, the numbers only refresh while you use Claude Code.
 
 It installs for the current user only and needs no administrator rights.
 
-**You need** Windows 11 or Windows 10 (version 1809 or later), [Claude Desktop](https://claude.ai/download) and a Claude plan with usage limits. If the sign-in says it cannot find Claude Code, open the Code tab in Claude Desktop once and try again.
+**You need** Windows 11 or Windows 10 (version 1809 or later), [Claude Desktop](https://claude.ai/download) or [Claude Code](https://code.claude.com/docs/en/setup), and a Claude plan with usage limits. If the sign-in says it cannot find Claude Code, open the Code tab in Claude Desktop once and try again.
+
+Claude Code running inside WSL is not supported, because the widget cannot see those sessions.
 
 ### Windows 10
 
@@ -32,8 +34,9 @@ The same installer works for both; the widget adapts to the taskbar it finds. Wi
 ## Privacy
 
 - Your settings, usage history and sign-in stay on your PC, in `%USERPROFILE%\.claude\usage-taskbar`. Do not share that folder: `claude-code` inside it holds your sign-in.
-- The widget makes no network requests itself and sends nothing to the author. It asks the Claude Code that comes with Claude Desktop for your limits, and that program talks to Anthropic. No prompt is sent, so checking does not use up your limits.
-- While a session is open in the Code tab, a small Claude add-on passes the numbers on instead.
+- The widget makes no network requests itself and sends nothing to the author. It asks the Claude Code on your PC for your limits, and that program talks to Anthropic. No prompt is sent, so checking does not use up your limits.
+- If Claude Code is already signed in in your terminal, the widget lets it use that sign-in. It never opens or changes it, and **Keep updated during chats** switches this off.
+- While a Claude Code session is open, a small add-on tells the widget that it is there and passes its numbers on.
 
 The way Claude Code reports limits is marked experimental by Anthropic, so an update to Claude may break the widget until it is adapted.
 

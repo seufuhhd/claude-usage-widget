@@ -19,7 +19,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Claude Usage Widget Setup")]
 [assembly: AssemblyProduct("Claude Usage Widget")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace UsageTaskbarSetup
 {
@@ -58,7 +58,7 @@ namespace UsageTaskbarSetup
 
     static class Product
     {
-        public const string Name = "Claude Usage Widget", Version = "1.0.0";
+        public const string Name = "Claude Usage Widget", Version = "1.1.0";
         const string FolderName = "usage-taskbar", EntryName = "ClaudeUsageTaskbar", UninstallerName = "Uninstall.exe";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppsKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + EntryName;
@@ -95,6 +95,12 @@ namespace UsageTaskbarSetup
         {
             get
             {
+                // Claude Code for the terminal: its own installer, npm, or anywhere else that can be called by name.
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
+                foreach (string folder in (Path.Combine(home, ".local", "bin") + ";" + npm + ";" + Environment.GetEnvironmentVariable("PATH")).Split(';'))
+                    if (folder.Trim().Length > 0 && folder.IndexOfAny(Path.GetInvalidPathChars()) < 0
+                        && (File.Exists(Path.Combine(folder.Trim(), "claude.exe")) || File.Exists(Path.Combine(folder.Trim(), "claude.cmd")))) return true;
+
                 string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), packages = Path.Combine(local, "Packages");
                 return Directory.Exists(Path.Combine(local, "Claude-Data")) || Directory.Exists(Path.Combine(local, "AnthropicClaude"))
                     || (Directory.Exists(packages) && Directory.GetDirectories(packages, "Claude_*").Length > 0);
@@ -265,9 +271,9 @@ namespace UsageTaskbarSetup
             isRemoving = false;
             bool isUpdate = Product.IsInstalled;
             title.Text = isUpdate ? "Update " + Product.Name : "Install " + Product.Name;
-            text.Text = "Shows your 5-hour and weekly Claude limits on the Windows taskbar while Claude Desktop is running.\n\n"
+            text.Text = "Shows your 5-hour and weekly Claude limits on the Windows taskbar while Claude Desktop or Claude Code is running.\n\n"
                 + "Installs for you only, in\n" + Product.Folder
-                + (Product.HasClaude ? "" : "\n\nClaude Desktop was not found on this PC. The widget needs it to show anything.");
+                + (Product.HasClaude ? "" : "\n\nNeither Claude Desktop nor Claude Code was found on this PC. The widget needs one of them.");
             option.Text = "Start with Windows, so it is there when Claude opens";
             option.Checked = true;
             main.Text = isUpdate ? "Update" : "Install";
@@ -314,8 +320,8 @@ namespace UsageTaskbarSetup
             }
             title.Text = isRemoving ? "Uninstalled" : "Installed";
             text.Text = isRemoving ? "The widget has been removed."
-                : "The widget appears on your taskbar whenever Claude Desktop is running.\n\nOne more step: click the widget, choose \u201cKeep updated during chats\u201d and sign in with your Claude account. "
-                    + "Without that, the numbers only refresh while a session is open in Claude's Code tab.\n\nTo remove it later, look for it under Installed apps in Windows Settings.";
+                : "The widget appears on your taskbar whenever Claude Desktop or a new Claude Code session is running.\n\nSigned in to Claude Code in the terminal? Then you are done. Otherwise click the widget, choose \u201cKeep updated during chats\u201d and sign in. "
+                    + "Without that, the numbers only refresh while you use Claude Code.\n\nTo remove it later, look for it under Installed apps in Windows Settings.";
             option.Visible = other.Visible = false;
             text.Height = Px(204);
             main.Text = "Close";

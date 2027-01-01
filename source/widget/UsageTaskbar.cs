@@ -29,7 +29,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Claude usage taskbar widget")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 namespace UsageTaskbar
 {
@@ -61,10 +61,10 @@ namespace UsageTaskbar
             using (var reader = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)))
                 json = reader.ReadToEnd();
 
-            if (Usage.Parse(json) == null) return 2;
-            Store.Write(Store.UsageFile, json);
-
-            if (ClaudeDesktop.StartedAt() == 0) return 0; // a terminal session without Claude Desktop
+            // An empty reading only says that the session is there.
+            if (Usage.Parse(json) != null) Store.Write(Store.UsageFile, json);
+            else if (json.Trim() != "{}") return 2;
+            Claude.AddSession();
 
             Mutex existing;
             if (Mutex.TryOpenExisting(MutexName, out existing)) { existing.Dispose(); return 0; }
@@ -88,6 +88,8 @@ namespace UsageTaskbar
         public static readonly string ViewFile = Path.Combine(Folder, "view.txt");
         public static readonly string RemindFile = Path.Combine(Folder, "remind.txt");
         public static readonly string HistoryFile = Path.Combine(Folder, "history.csv");
+        public static readonly string SessionsFile = Path.Combine(Folder, "sessions.txt");
+        public static readonly string PausedFile = Path.Combine(Folder, "paused.txt");
 
         public static string Read(string path)
         {
@@ -122,11 +124,23 @@ namespace UsageTaskbar
         }
     }
 
-    static class ClaudeDesktop
+    // Whether Claude is there to show the limits of: Claude Desktop, or a Claude Code session in any terminal.
+    static class Claude
     {
-        // Start time of the oldest desktop-app process, or 0 when the app is not running.
-        // Claude Code sessions are also called claude.exe, so the path has to tell them apart.
+        // When the oldest of them started, or 0 when none is running.
         public static long StartedAt()
+        {
+            long desktop = DesktopStartedAt(), session = 0;
+            foreach (string line in Sessions())
+            {
+                long started = long.Parse(line.Split('|')[1]);
+                if (session == 0 || started < session) session = started;
+            }
+            return desktop == 0 ? session : session == 0 ? desktop : Math.Min(desktop, session);
+        }
+
+        // Claude Code sessions are also called claude.exe, so the path has to tell them apart.
+        static long DesktopStartedAt()
         {
             long oldest = 0;
             foreach (var process in Process.GetProcessesByName("claude"))
@@ -148,14 +162,83 @@ namespace UsageTaskbar
             }
             return oldest;
         }
+
+        // The sessions still running, each as "process id|start time|program". The add-on in a session reports it, which
+        // works however Claude Code was installed; its programs have different names and places.
+        public static List<string> Sessions()
+        {
+            var alive = new List<string>();
+            foreach (string line in (Store.Read(Store.SessionsFile) ?? "").Split('\n'))
+            {
+                string[] parts = line.Trim().Split('|');
+                int id;
+                long started;
+                if (parts.Length != 3 || !int.TryParse(parts[0], out id) || !long.TryParse(parts[1], out started)) continue;
+                try
+                {
+                    // A number can be given to another process later, so the start time has to fit too.
+                    using (Process process = Process.GetProcessById(id))
+                        if (process.StartTime.ToUniversalTime().Ticks == started) alive.Add(line.Trim());
+                }
+                catch (ArgumentException) { } // it has ended
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+            return alive;
+        }
+
+        // Called in the process that the add-on starts: the session is the one that started it.
+        public static void AddSession()
+        {
+            try
+            {
+                var about = new IntPtr[6];
+                int length;
+                if (Native.NtQueryInformationProcess(Process.GetCurrentProcess().Handle, 0, about, about.Length * IntPtr.Size, out length) != 0) return;
+                using (Process session = Process.GetProcessById(about[5].ToInt32()))
+                {
+                    string line = session.Id + "|" + session.StartTime.ToUniversalTime().Ticks + "|" + session.MainModule.FileName;
+                    List<string> alive = Sessions();
+                    if (alive.Contains(line)) return;
+                    alive.Add(line);
+                    Store.Write(Store.SessionsFile, string.Join("\n", alive.ToArray()));
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
     }
 
-    // The Claude Code that ships with Claude Desktop, under a sign-in of the widget's own.
+    // Any Claude Code on this PC: from Claude Desktop or installed for the terminal. Signed in for the widget alone, or else
+    // with the sign-in that Claude Code itself has, which the widget uses but never changes.
     static class ClaudeCode
     {
         static readonly string ConfigFolder = Path.Combine(Store.Folder, "claude-code");
 
+        static readonly string SharedFolder = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+        static DateTime sharedFailedAt;
+
+        // With a sign-in of its own.
         public static bool IsSignedIn { get { return File.Exists(Path.Combine(ConfigFolder, ".credentials.json")); } }
+
+        // Claude Code keeps other things in that file as well, so only trying tells whether it is signed in.
+        static bool MayShare { get { return !IsPaused && File.Exists(Path.Combine(SharedFolder, ".credentials.json")); } }
+        public static bool IsSharing { get; private set; } // the last try worked
+        public static bool CanAsk { get { return IsSignedIn || (MayShare && DateTime.UtcNow - sharedFailedAt > TimeSpan.FromMinutes(10)); } }
+
+        // The user does not want Claude Code's own sign-in to be used.
+        public static bool IsPaused
+        {
+            get { return Store.Read(Store.PausedFile) == "1"; }
+            set
+            {
+                Store.Write(Store.PausedFile, value ? "1" : "");
+                IsSharing = false;
+                sharedFailedAt = DateTime.MinValue;
+            }
+        }
 
         static string FindExe()
         {
@@ -164,8 +247,10 @@ namespace UsageTaskbar
             places.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude")); // other ways to install Claude Desktop
             foreach (string package in Below(Path.Combine(local, "Packages"), "Claude_*")) places.Add(Path.Combine(package, "LocalCache", "Roaming", "Claude"));
 
-            string newest = null;
-            var newestTime = DateTime.MinValue;
+            var found = new List<string>();
+            foreach (string line in Claude.Sessions()) found.Add(line.Split('|')[2]); // whatever runs the sessions open now
+            found.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe"));
+            foreach (string folder in Paths()) found.Add(Path.Combine(folder, "claude.exe"));
             foreach (string place in places)
                 foreach (string version in Below(Path.Combine(place, "claude-code"), "*"))
                 {
@@ -173,13 +258,32 @@ namespace UsageTaskbar
                     folders.Add(version);
                     foreach (string folder in folders)
                     {
-                        string exe = Path.Combine(folder, "claude.exe");
-                        if (!File.Exists(exe) || File.GetLastWriteTimeUtc(exe) <= newestTime) continue;
-                        newest = exe;
-                        newestTime = File.GetLastWriteTimeUtc(exe);
+                        found.Add(Path.Combine(folder, "claude.exe"));
                     }
                 }
-            return newest;
+
+            string newest = null;
+            var newestTime = DateTime.MinValue;
+            foreach (string exe in found)
+            {
+                if (!string.Equals(Path.GetFileName(exe), "claude.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(exe)) continue;
+                if (File.GetLastWriteTimeUtc(exe) <= newestTime) continue;
+                newest = exe;
+                newestTime = File.GetLastWriteTimeUtc(exe);
+            }
+            if (newest != null) return newest;
+            foreach (string folder in Paths()) // installed with npm: a small script that starts it
+                if (File.Exists(Path.Combine(folder, "claude.cmd"))) return Path.Combine(folder, "claude.cmd");
+            return null;
+        }
+
+        static IEnumerable<string> Paths()
+        {
+            var folders = new List<string>();
+            foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+                if (folder.Trim().Length > 0 && folder.IndexOfAny(Path.GetInvalidPathChars()) < 0) folders.Add(folder.Trim());
+            folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"));
+            return folders;
         }
 
         static string[] Below(string folder, string pattern)
@@ -189,31 +293,38 @@ namespace UsageTaskbar
             catch (UnauthorizedAccessException) { return new string[0]; }
         }
 
-        static ProcessStartInfo Command(string arguments)
+        static ProcessStartInfo Command(string arguments, bool isShared)
         {
             string exe = FindExe();
             if (exe == null) return null;
             Directory.CreateDirectory(ConfigFolder);
             var info = new ProcessStartInfo(exe, arguments) { UseShellExecute = false, WorkingDirectory = Store.Folder };
+            if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+            {
+                info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                info.Arguments = "/d /s /c \"\"" + exe + "\" " + arguments + "\"";
+            }
             var inherited = new List<string>();
             foreach (string name in info.EnvironmentVariables.Keys)
                 if (name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
                     || name.StartsWith("anthropic", StringComparison.OrdinalIgnoreCase)) inherited.Add(name);
             foreach (string name in inherited) info.EnvironmentVariables.Remove(name);
-            info.EnvironmentVariables["CLAUDE_CONFIG_DIR"] = ConfigFolder;
+            if (!isShared) info.EnvironmentVariables["CLAUDE_CONFIG_DIR"] = ConfigFolder;
+            else if (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") != null) info.EnvironmentVariables["CLAUDE_CONFIG_DIR"] = SharedFolder;
+            info.EnvironmentVariables["USAGE_TASKBAR_ASKING"] = "1"; // tells our add-on that this is not a session of the user's
             return info;
         }
 
         // Opens Claude Code's own sign-in in a console window; the widget only learns that it finished.
         public static Process StartSignIn()
         {
-            ProcessStartInfo info = Command("auth login --claudeai");
+            ProcessStartInfo info = Command("auth login --claudeai", false);
             return info == null ? null : Process.Start(info);
         }
 
         public static void SignOut()
         {
-            ProcessStartInfo info = Command("auth logout");
+            ProcessStartInfo info = Command("auth logout", false);
             if (info == null) return;
             info.CreateNoWindow = true;
             Process.Start(info).Dispose();
@@ -222,8 +333,17 @@ namespace UsageTaskbar
         // The limits as usage.json holds them, or null. Takes a second or so: call it off the UI thread.
         public static string ReadUsage()
         {
+            if (IsSignedIn) { IsSharing = false; return ReadUsage(false); }
+            string json = ReadUsage(true);
+            IsSharing = json != null;
+            sharedFailedAt = json != null ? DateTime.MinValue : DateTime.UtcNow;
+            return json;
+        }
+
+        static string ReadUsage(bool isShared)
+        {
             ProcessStartInfo info = Command("-p --input-format stream-json --output-format stream-json --verbose"
-                + " --no-session-persistence --strict-mcp-config --setting-sources \"\"");
+                + " --no-session-persistence --strict-mcp-config --setting-sources \"\"", isShared);
             if (info == null) return null;
             info.CreateNoWindow = true;
             info.RedirectStandardInput = info.RedirectStandardOutput = true;
@@ -244,7 +364,12 @@ namespace UsageTaskbar
                     return null;
                 }
                 catch (IOException) { return null; }
-                finally { Stop(process); }
+                finally
+                {
+                    try { process.StandardInput.Close(); } // ends it also when a script stands in between
+                    catch (IOException) { }
+                    Stop(process);
+                }
             }
         }
 
@@ -520,14 +645,14 @@ namespace UsageTaskbar
                 if (++ticks % 2 == 0)
                 {
                     long before = claude;
-                    claude = ClaudeDesktop.StartedAt();
+                    claude = Claude.StartedAt();
                     if (claude != before) askedAt = DateTime.MinValue; // Claude just opened: get fresh numbers now
                 }
                 Tick();
                 AskIfNeeded();
                 Reminder.Check();
             };
-            claude = ClaudeDesktop.StartedAt();
+            claude = Claude.StartedAt();
             timer.Start();
         }
 
@@ -712,15 +837,14 @@ namespace UsageTaskbar
 
         List<Row> MenuRows()
         {
-            bool isSignedIn = ClaudeCode.IsSignedIn;
             var rows = new List<Row>();
             Limit blocking = usage == null ? null : usage.Blocking;
             if (blocking != null)
                 rows.Add(new Row { Type = Row.Kind.Command, Glyph = "\uEA8F", Text = "Remind me when it resets", KeepsOpen = true, IsChecked = Reminder.IsSetFor(blocking),
                     Run = delegate { Reminder.Toggle(blocking); menu.SetRows(MenuRows()); } });
             rows.Add(Row.Command("\uE8A7", "Open usage page", OpenUsagePage));
-            Row chats = Row.Command("\uE895", isSignedIn && hasAskFailed ? "Sign in again for chat updates" : "Keep updated during chats", ToggleChats);
-            chats.IsChecked = isSignedIn && !hasAskFailed;
+            Row chats = Row.Command("\uE895", ClaudeCode.IsSignedIn && hasAskFailed ? "Sign in again for chat updates" : "Keep updated during chats", ToggleChats);
+            chats.IsChecked = IsKeptUpdated;
             rows.Add(chats);
             rows.Add(new Row { Type = Row.Kind.Command, Glyph = "\uE81C", Text = "Usage history", Unfolds = Row.Kind.History });
             rows.Add(Row.Of(Row.Kind.History)); // unfolds from it
@@ -782,11 +906,15 @@ namespace UsageTaskbar
 
         Rectangle BoundsAt(int start, Size size) { return new Rectangle(room.IsUpright ? new Point(acrossAt, start) : new Point(start, acrossAt), size); }
 
+        bool IsKeptUpdated { get { return ClaudeCode.IsSignedIn ? !hasAskFailed : ClaudeCode.IsSharing; } }
+
         void ToggleChats()
         {
             if (ClaudeCode.IsSignedIn && !hasAskFailed) { ClaudeCode.SignOut(); return; }
+            if (!ClaudeCode.IsSignedIn && ClaudeCode.IsSharing) { ClaudeCode.IsPaused = true; return; } // never sign the user's own Claude Code out
+            if (!ClaudeCode.IsSignedIn && ClaudeCode.IsPaused) { ClaudeCode.IsPaused = false; askedAt = DateTime.MinValue; return; }
             Process signIn = ClaudeCode.StartSignIn();
-            if (signIn == null) { MessageBox.Show("Could not find Claude Code inside Claude Desktop. Open the Code tab once, then try again.", "Claude usage"); return; }
+            if (signIn == null) { MessageBox.Show("Could not find Claude Code. Install it, or open the Code tab in Claude Desktop once, then try again.", "Claude usage"); return; }
             signIn.EnableRaisingEvents = true;
             signIn.Exited += delegate { hasAskFailed = false; askedAt = DateTime.MinValue; signIn.Dispose(); };
         }
@@ -799,7 +927,7 @@ namespace UsageTaskbar
             AddLimit(rows, usage.Weekly);
             foreach (Limit limit in usage.Others) AddLimit(rows, limit);
             string note = "Updated " + When(usage.UpdatedAt);
-            if (IsStale()) note += ClaudeCode.IsSignedIn ? " \u00b7 could not refresh" : " \u00b7 not updating";
+            if (IsStale()) note += IsKeptUpdated ? " \u00b7 could not refresh" : " \u00b7 not updating";
             rows.Add(Row.Note(note));
             return rows;
         }
@@ -841,7 +969,7 @@ namespace UsageTaskbar
         {
             DateTime now = DateTime.UtcNow;
             bool isReset = usage != null && usage.HasResetSince; // the old number is worthless then: ask sooner
-            if (claude == 0 || isAsking || now - askedAt < (isReset ? TimeSpan.FromSeconds(30) : AskAfter) || !ClaudeCode.IsSignedIn) return;
+            if (claude == 0 || isAsking || now - askedAt < (isReset ? TimeSpan.FromSeconds(30) : AskAfter) || !ClaudeCode.CanAsk) return;
             if (usage != null && !isReset && now - usage.UpdatedAt < (usage.IsOwn ? AskAfter : AskAfter + ModGrace)) return;
             isAsking = true;
             askedAt = now;
@@ -851,7 +979,7 @@ namespace UsageTaskbar
                 {
                     string json = ClaudeCode.ReadUsage();
                     if (json != null) Store.Write(Store.UsageFile, json);
-                    hasAskFailed = json == null;
+                    hasAskFailed = json == null && ClaudeCode.IsSignedIn;
                 }
                 catch (System.ComponentModel.Win32Exception) { hasAskFailed = true; } // Claude is replacing it in an update
                 catch (IOException) { hasAskFailed = true; }
@@ -1192,6 +1320,7 @@ namespace UsageTaskbar
         [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
         [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("ntdll.dll")] public static extern int NtQueryInformationProcess(IntPtr process, int kind, [Out] IntPtr[] about, int size, out int length);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, int key, byte alpha, int flags);
         [DllImport("dwmapi.dll")] public static extern int DwmFlush();
